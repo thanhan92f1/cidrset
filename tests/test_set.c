@@ -383,6 +383,157 @@ static void test_memory_and_clear(void)
     cidr_set_free(set);
 }
 
+/* Walks the set into "prefix=value prefix=value ..." for compact checks. */
+struct dump_ctx {
+    char text[512];
+    size_t used;
+};
+
+static int dump_one(const cidr_prefix *p, uintptr_t value, void *ctx)
+{
+    struct dump_ctx *d = (struct dump_ctx *)ctx;
+    char buf[CIDR_PREFIX_STRLEN + 24];
+    size_t n = cidr_prefix_format(p, buf, CIDR_PREFIX_STRLEN);
+    unsigned long v = (unsigned long)value;
+    char digits[24];
+    size_t k = 0;
+
+    do {
+        digits[k++] = (char)('0' + (int)(v % 10u));
+        v /= 10u;
+    } while (v != 0u && k < sizeof digits);
+    buf[n++] = '=';
+    while (k > 0u) {
+        buf[n++] = digits[--k];
+    }
+    if (d->used + n + 2u > sizeof d->text) {
+        return 1;
+    }
+    if (d->used > 0u) {
+        d->text[d->used++] = ' ';
+    }
+    memcpy(d->text + d->used, buf, n);
+    d->used += n;
+    d->text[d->used] = '\0';
+    return 0;
+}
+
+static void expect_dump(const cidr_set *set, const char *want, int line)
+{
+    struct dump_ctx d;
+
+    memset(&d, 0, sizeof d);
+    (void)cidr_set_walk(set, dump_one, &d);
+    if (strcmp(d.text, want) != 0) {
+        fprintf(stderr, "set is \"%s\"\n   want \"%s\"\n", d.text, want);
+    }
+    check_at(strcmp(d.text, want) == 0, "set contents", __FILE__, line);
+}
+
+#define EXPECT_SET(set, want) expect_dump((set), (want), __LINE__)
+
+static cidr_set *set_of(const char *const *prefixes, const uintptr_t *values,
+                        int n)
+{
+    cidr_set *set = cidr_set_new();
+    int i;
+
+    for (i = 0; i < n; i++) {
+        CHECK(insert(set, prefixes[i], values[i]) == CIDR_OK);
+    }
+    return set;
+}
+
+static void test_aggregate(void)
+{
+    cidr_set *set;
+
+    {
+        static const char *const p[] = {"192.0.2.0/25", "192.0.2.128/25"};
+        static const uintptr_t v[] = {1, 1};
+        set = set_of(p, v, 2);
+        CHECK(cidr_set_aggregate(set) == CIDR_OK);
+        EXPECT_SET(set, "192.0.2.0/24=1");
+        cidr_set_free(set);
+    }
+    {
+        /* Different values must not merge. */
+        static const char *const p[] = {"192.0.2.0/25", "192.0.2.128/25"};
+        static const uintptr_t v[] = {1, 2};
+        set = set_of(p, v, 2);
+        CHECK(cidr_set_aggregate(set) == CIDR_OK);
+        EXPECT_SET(set, "192.0.2.0/25=1 192.0.2.128/25=2");
+        cidr_set_free(set);
+    }
+    {
+        /* Non-adjacent halves of different parents do not merge. */
+        static const char *const p[] = {"192.0.2.128/25", "192.0.3.0/25"};
+        static const uintptr_t v[] = {1, 1};
+        set = set_of(p, v, 2);
+        CHECK(cidr_set_aggregate(set) == CIDR_OK);
+        EXPECT_SET(set, "192.0.2.128/25=1 192.0.3.0/25=1");
+        cidr_set_free(set);
+    }
+    {
+        /* Cascading merge: four /26 and a /25 sibling chain into one /24. */
+        static const char *const p[] = {"192.0.2.0/26", "192.0.2.64/26",
+                                        "192.0.2.128/26", "192.0.2.192/26"};
+        static const uintptr_t v[] = {7, 7, 7, 7};
+        set = set_of(p, v, 4);
+        CHECK(cidr_set_aggregate(set) == CIDR_OK);
+        EXPECT_SET(set, "192.0.2.0/24=7");
+        cidr_set_free(set);
+    }
+    {
+        /* Redundant prefixes inside a same-valued cover disappear; a
+         * different value is an exception that must stay. */
+        static const char *const p[] = {"198.51.0.0/16", "198.51.100.0/24",
+                                        "198.51.100.0/28", "198.51.101.0/24"};
+        static const uintptr_t v[] = {1, 1, 2, 1};
+        set = set_of(p, v, 4);
+        CHECK(cidr_set_aggregate(set) == CIDR_OK);
+        EXPECT_SET(set, "198.51.0.0/16=1 198.51.100.0/28=2");
+        cidr_set_free(set);
+    }
+    {
+        /* A parent fully shadowed by its two children takes their value. */
+        static const char *const p[] = {"192.0.2.0/24", "192.0.2.0/25",
+                                        "192.0.2.128/25"};
+        static const uintptr_t v[] = {9, 1, 1};
+        set = set_of(p, v, 3);
+        CHECK(cidr_set_aggregate(set) == CIDR_OK);
+        EXPECT_SET(set, "192.0.2.0/24=1");
+        cidr_set_free(set);
+    }
+    {
+        /* Merge result becomes redundant under an outer cover. */
+        static const char *const p[] = {"192.0.0.0/16", "192.0.2.0/25",
+                                        "192.0.2.128/25", "192.0.2.0/27"};
+        static const uintptr_t v[] = {3, 3, 3, 4};
+        set = set_of(p, v, 4);
+        CHECK(cidr_set_aggregate(set) == CIDR_OK);
+        EXPECT_SET(set, "192.0.0.0/16=3 192.0.2.0/27=4");
+        cidr_set_free(set);
+    }
+    {
+        /* IPv6 and the two /1 halves of the address space. */
+        static const char *const p[] = {"2001:db8::/33", "2001:db8:8000::/33",
+                                        "::/1", "8000::/1"};
+        static const uintptr_t v[] = {5, 5, 6, 6};
+        set = set_of(p, v, 4);
+        CHECK(cidr_set_aggregate(set) == CIDR_OK);
+        EXPECT_SET(set, "::/0=6 2001:db8::/32=5");
+        cidr_set_free(set);
+    }
+    {
+        set = cidr_set_new();
+        CHECK(cidr_set_aggregate(set) == CIDR_OK);
+        EXPECT_SET(set, "");
+        CHECK(cidr_set_aggregate(NULL) == CIDR_ERR_INVALID);
+        cidr_set_free(set);
+    }
+}
+
 int main(void)
 {
     test_empty();
@@ -394,5 +545,6 @@ int main(void)
     test_invalid_arguments();
     test_walk();
     test_memory_and_clear();
+    test_aggregate();
     return check_summary("test_set");
 }

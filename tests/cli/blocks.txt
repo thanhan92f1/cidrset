@@ -1,0 +1,6 @@
+# Documentation networks used by the cidrmatch tests.
+192.0.2.0/24        test-net-1, anything after the first field is ignored
+198.51.100.128/25   # upper half of test-net-2
+
+2001:db8:1::/48
+::ffff:203.0.113.0/120

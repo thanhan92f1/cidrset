@@ -31,7 +31,7 @@ jobs:
       - name: Configure
         shell: bash
         run: |
-          args=(-DCIDRSET_WERROR=ON -DBUILD_SHARED_LIBS=${{ matrix.shared }})
+          args=(-DCIDRSET_WERROR=ON -DCIDRSET_BUILD_BENCH=ON -DBUILD_SHARED_LIBS=${{ matrix.shared }})
           if [ "${{ matrix.cc }}" != "cl" ]; then
             args+=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=${{ matrix.cc }})
           fi
@@ -67,7 +67,47 @@ jobs:
       - name: clang-tidy
         run: |
           clang-tidy --version
-          clang-tidy -p build --quiet src/*.c
+          clang-tidy -p build --quiet src/*.c tools/*.c
+
+  fuzz:
+    name: fuzz (libFuzzer, 60 s)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCIDRSET_FUZZ=ON -DCIDRSET_BUILD_TESTS=OFF -DCIDRSET_BUILD_TOOLS=OFF
+      - name: Build
+        run: cmake --build build --target fuzz_cidr
+      - name: Fuzz
+        run: |
+          mkdir -p corpus artifacts
+          cp fuzz/corpus/* corpus/
+          ./build/bin/fuzz_cidr -max_total_time=60 -print_final_stats=1 -artifact_prefix=artifacts/ corpus
+      - name: Upload crashes
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: artifacts/
+
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCIDRSET_BUILD_BENCH=ON -DCIDRSET_BUILD_TESTS=OFF -DCIDRSET_BUILD_TOOLS=OFF
+      - name: Build
+        run: cmake --build build --target cidrset_bench
+      - name: Run
+        shell: bash
+        run: |
+          {
+            echo "## Lookup benchmark"
+            echo
+            echo "Runner: $(uname -sm), $(nproc) vCPU, $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //'), $(cc --version | head -n1)"
+            echo
+            ./build/bin/cidrset_bench
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   cppcheck:
     runs-on: ubuntu-latest

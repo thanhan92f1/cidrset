@@ -468,3 +468,147 @@ int cidr_set_walk(const cidr_set *set, cidr_walk_fn fn, void *ctx)
     }
     return walk_tree(set->root[1], CIDR_AF_INET6, fn, ctx);
 }
+
+/* ---- Aggregation ------------------------------------------------------- */
+
+struct agg_entry {
+    cidr_prefix prefix;
+    uintptr_t value;
+};
+
+struct agg_list {
+    struct agg_entry *items;
+    size_t count;
+    size_t cap;
+    int len; /* only collect prefixes of this length; -1 for all */
+    int oom;
+};
+
+static int agg_collect(const cidr_prefix *p, uintptr_t value, void *ctx)
+{
+    struct agg_list *list = (struct agg_list *)ctx;
+
+    if (list->len >= 0 && (int)p->len != list->len) {
+        return 0;
+    }
+    if (list->count == list->cap) {
+        size_t cap = list->cap != 0u ? list->cap * 2u : 64u;
+        struct agg_entry *items;
+
+        if (cap > SIZE_MAX / sizeof *items) {
+            list->oom = 1;
+            return 1;
+        }
+        items = (struct agg_entry *)realloc(list->items, cap * sizeof *items);
+        if (items == NULL) {
+            list->oom = 1;
+            return 1;
+        }
+        list->items = items;
+        list->cap = cap;
+    }
+    list->items[list->count].prefix = *p;
+    list->items[list->count].value = value;
+    list->count++;
+    return 0;
+}
+
+/* Merges same-valued sibling pairs of length len into their parent. */
+static int agg_merge_level(cidr_set *set, int f, int len,
+                           struct agg_list *list)
+{
+    unsigned bit = (unsigned)len - 1u;
+    size_t i;
+
+    list->count = 0;
+    list->len = len;
+    (void)walk_tree(set->root[f], f == 0 ? CIDR_AF_INET : CIDR_AF_INET6,
+                    agg_collect, list);
+    if (list->oom) {
+        return CIDR_ERR_NOMEM;
+    }
+    for (i = 0; i < list->count; i++) {
+        const cidr_prefix *left = &list->items[i].prefix;
+        uintptr_t value = list->items[i].value;
+        uintptr_t other = 0;
+        cidr_prefix right;
+        cidr_prefix parent;
+        int rc;
+
+        if (get_bit(left->addr.bytes, bit) != 0u) {
+            continue; /* handled together with its left sibling */
+        }
+        right = *left;
+        right.addr.bytes[bit >> 3] = (uint8_t)(right.addr.bytes[bit >> 3] |
+                                               (0x80u >> (bit & 7u)));
+        if (cidr_set_get(set, &right, &other) != CIDR_OK || other != value) {
+            continue;
+        }
+        /* Both halves exist, so a node for the parent exists too and this
+         * insert does not allocate; it may overwrite a parent value that no
+         * address could reach any more. */
+        parent = *left;
+        parent.len = (uint8_t)(len - 1);
+        rc = cidr_set_insert(set, &parent, value);
+        if (rc < 0) {
+            return rc;
+        }
+        (void)cidr_set_remove(set, left, NULL);
+        (void)cidr_set_remove(set, &right, NULL);
+    }
+    return CIDR_OK;
+}
+
+/* Drops prefixes whose nearest covering prefix carries the same value.
+ * Removing such a prefix never changes the nearest covering value seen by
+ * any other prefix, so a single pass is enough. */
+static int agg_drop_redundant(cidr_set *set, struct agg_list *list)
+{
+    size_t i;
+
+    list->count = 0;
+    list->len = -1;
+    (void)cidr_set_walk(set, agg_collect, list);
+    if (list->oom) {
+        return CIDR_ERR_NOMEM;
+    }
+    for (i = 0; i < list->count; i++) {
+        const cidr_prefix *p = &list->items[i].prefix;
+        const struct cidr_node *cover;
+
+        if (p->len == 0u) {
+            continue;
+        }
+        cover = longest_match(set->root[family_index(p->addr.family)],
+                              p->addr.bytes, (unsigned)p->len - 1u);
+        if (cover != NULL && cover->value == list->items[i].value) {
+            (void)cidr_set_remove(set, p, NULL);
+        }
+    }
+    return CIDR_OK;
+}
+
+int cidr_set_aggregate(cidr_set *set)
+{
+    struct agg_list list;
+    int rc = CIDR_OK;
+    int f;
+
+    if (set == NULL) {
+        return CIDR_ERR_INVALID;
+    }
+    memset(&list, 0, sizeof list);
+    /* Longest prefixes first, so merged parents are themselves considered
+     * for merging at the next shorter length. */
+    for (f = 0; f < 2 && rc == CIDR_OK; f++) {
+        int len;
+        for (len = f == 0 ? 32 : 128; len >= 1 && rc == CIDR_OK; len--) {
+            rc = agg_merge_level(set, f, len, &list);
+        }
+    }
+    if (rc == CIDR_OK) {
+        rc = agg_drop_redundant(set, &list);
+    }
+    free(list.items);
+    return rc;
+}
