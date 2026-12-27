@@ -446,19 +446,15 @@ static size_t copy_out(const char *tmp, size_t n, char *buf, size_t size)
 size_t cidr_addr_format(const cidr_addr *addr, char *buf, size_t size)
 {
     char tmp[CIDR_ADDR_STRLEN];
-    size_t n;
+    size_t n = 0;
 
     if (buf == NULL) {
         return 0;
     }
-    if (addr == NULL) {
-        n = 0;
-    } else if (addr->family == CIDR_AF_INET) {
+    if (addr != NULL && addr->family == CIDR_AF_INET) {
         n = format_v4(addr->bytes, tmp);
-    } else if (addr->family == CIDR_AF_INET6) {
+    } else if (addr != NULL && addr->family == CIDR_AF_INET6) {
         n = format_v6(addr->bytes, tmp);
-    } else {
-        n = 0;
     }
     if (n == 0u) {
         if (size > 0u) {
