@@ -27,10 +27,12 @@ jobs:
           - { name: windows-msvc, os: windows-latest, cc: cl, shared: "OFF" }
           - { name: windows-msvc-shared, os: windows-latest, cc: cl, shared: "ON" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Configure
         shell: bash
         run: |
+          root="$(pwd -W 2>/dev/null || pwd)"
+          cmake -S tests/consumer -B consumer-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$root/prefix"|
           args=(-DCIDRSET_WERROR=ON -DCIDRSET_BUILD_BENCH=ON -DBUILD_SHARED_LIBS=${{ matrix.shared }})
           if [ "${{ matrix.cc }}" != "cl" ]; then
             args+=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=${{ matrix.cc }})
@@ -45,7 +47,7 @@ jobs:
     name: asan+ubsan (clang)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCIDRSET_SANITIZE=ON -DCIDRSET_WERROR=ON
       - name: Build
@@ -59,7 +61,7 @@ jobs:
   clang-tidy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install clang-tidy
         run: sudo apt-get update && sudo apt-get install -y clang-tidy
       - name: Configure
@@ -73,7 +75,7 @@ jobs:
     name: fuzz (libFuzzer, 60 s)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Configure
         run: cmake -S . -B build -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCIDRSET_FUZZ=ON -DCIDRSET_BUILD_TESTS=OFF -DCIDRSET_BUILD_TOOLS=OFF
       - name: Build
@@ -93,7 +95,7 @@ jobs:
   benchmark:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCIDRSET_BUILD_BENCH=ON -DCIDRSET_BUILD_TESTS=OFF -DCIDRSET_BUILD_TOOLS=OFF
       - name: Build
@@ -112,7 +114,7 @@ jobs:
   cppcheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install cppcheck
         run: sudo apt-get update && sudo apt-get install -y cppcheck
       - name: cppcheck
@@ -122,10 +124,40 @@ jobs:
             --error-exitcode=1 --inline-suppr --suppress=missingIncludeSystem \
             -I include src
 
+  install:
+    name: install + consumer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and install
+        shell: bash
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCIDRSET_BUILD_TESTS=OFF
+          cmake --build build --config Release --parallel
+          cmake --install build --config Release --prefix prefix
+      - name: Consumer via find_package
+        shell: bash
+        run: |
+          root="$(pwd -W 2>/dev/null || pwd)"
+          cmake -S tests/consumer -B consumer-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$root/prefix"
+          cmake --build consumer-build --config Release
+          if [ -x consumer-build/consumer ]; then consumer-build/consumer; else consumer-build/Release/consumer.exe; fi
+      - name: Consumer via pkg-config
+        if: runner.os == 'Linux'
+        run: |
+          export PKG_CONFIG_PATH="$PWD/prefix/lib/pkgconfig"
+          pkg-config --modversion cidrset
+          cc $(pkg-config --cflags cidrset) tests/consumer/main.c $(pkg-config --libs cidrset) -o consumer-pc
+          ./consumer-pc
+
   gitleaks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: Scan for secrets
