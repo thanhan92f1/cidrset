@@ -15,3 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cidr_set`: path-compressed radix trie with insert, remove, exact get,
   longest-prefix match, ordered walk and memory accounting.
 - CMake package export and pkg-config file.
+- `cidr_set_aggregate`: merge same-valued sibling prefixes and drop redundant
+  ones without changing any lookup result.
+- `cidrmatch` command line tool: grep-like filtering of lines by address
+  (`-v`, `-c`, `-p`, `-k`, `-d`, `-L`, `-A`).
+- Randomized differential test against a naive linear model, libFuzzer
+  target, and a lookup benchmark run in CI.

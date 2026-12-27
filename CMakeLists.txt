@@ -15,6 +15,9 @@ option(CIDRSET_BUILD_TESTS "Build the unit tests" ${CIDRSET_TOP_LEVEL})
 option(CIDRSET_INSTALL "Generate install rules" ${CIDRSET_TOP_LEVEL})
 option(CIDRSET_WERROR "Treat compiler warnings as errors" OFF)
 option(CIDRSET_SANITIZE "Build with AddressSanitizer and UBSan (GCC/Clang)" OFF)
+option(CIDRSET_BUILD_TOOLS "Build the cidrmatch command line tool" ${CIDRSET_TOP_LEVEL})
+option(CIDRSET_BUILD_BENCH "Build the lookup benchmark" OFF)
+option(CIDRSET_FUZZ "Build the libFuzzer target (Clang only)" OFF)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -33,6 +36,15 @@ if(CIDRSET_SANITIZE)
     endif()
     add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all
                         -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
+if(CIDRSET_FUZZ)
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "CIDRSET_FUZZ requires Clang (libFuzzer)")
+    endif()
+    add_compile_options(-fsanitize=fuzzer-no-link,address,undefined
+                        -fno-sanitize-recover=all -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
@@ -71,6 +83,24 @@ set_target_properties(cidrset PROPERTIES
     C_VISIBILITY_PRESET hidden)
 cidrset_warnings(cidrset)
 
+if(CIDRSET_BUILD_TOOLS)
+    add_executable(cidrmatch tools/cidrmatch.c)
+    target_link_libraries(cidrmatch PRIVATE cidrset::cidrset)
+    cidrset_warnings(cidrmatch)
+endif()
+
+if(CIDRSET_BUILD_BENCH)
+    add_executable(cidrset_bench bench/bench.c)
+    target_link_libraries(cidrset_bench PRIVATE cidrset::cidrset)
+    cidrset_warnings(cidrset_bench)
+endif()
+
+if(CIDRSET_FUZZ)
+    add_executable(fuzz_cidr fuzz/fuzz_cidr.c)
+    target_link_libraries(fuzz_cidr PRIVATE cidrset::cidrset)
+    target_link_options(fuzz_cidr PRIVATE -fsanitize=fuzzer)
+endif()
+
 if(CIDRSET_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
@@ -86,6 +116,9 @@ if(CIDRSET_INSTALL)
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     install(DIRECTORY include/cidrset DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    if(TARGET cidrmatch)
+        install(TARGETS cidrmatch RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    endif()
     install(EXPORT cidrsetTargets
         NAMESPACE cidrset::
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/cidrset)

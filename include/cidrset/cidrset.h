@@ -174,6 +174,16 @@ CIDRSET_API size_t cidr_set_memory(const cidr_set *set);
 CIDRSET_API int cidr_set_walk(const cidr_set *set, cidr_walk_fn fn,
                               void *ctx);
 
+/* Rewrites the set into fewer prefixes without changing the result of
+ * cidr_set_lookup for any address: a prefix whose nearest covering prefix
+ * has the same value is dropped, and two sibling prefixes with the same
+ * value are merged into their parent (repeatedly, so four /26 become one
+ * /24). The matched prefix reported by a lookup may become shorter; the
+ * value never changes. Values are compared as plain integers. Returns
+ * CIDR_OK or CIDR_ERR_NOMEM; on failure the set is still valid and
+ * lookup-equivalent, just possibly not fully aggregated. */
+CIDRSET_API int cidr_set_aggregate(cidr_set *set);
+
 #ifdef __cplusplus
 }
 #endif
