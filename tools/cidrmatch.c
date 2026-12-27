@@ -196,7 +196,7 @@ static int add_block(cidr_set *set, const char *text, size_t len,
                      unsigned flags, const char *where, unsigned long lineno)
 {
     cidr_prefix p;
-    int rc = cidr_prefix_parse(text, len, &p, flags);
+    int rc = cidr_prefix_parse(text, len, &p, flags | CIDR_PARSE_V4MAPPED);
 
     if (rc == CIDR_OK) {
         rc = cidr_set_insert(set, &p, 0);

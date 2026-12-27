@@ -280,10 +280,9 @@ int main(int argc, char **argv)
            cidr_version());
     printf("| Prefixes | Family | Method | Lookups | Seconds | Lookups/s |\n");
     printf("|---:|---|---|---:|---:|---:|\n");
-    rc |= bench_v6(100000, 2000000ul * scale);
-    printf("\n%s", notes);
-    return rc;|= bench_v4(1000, 2000000ul * scale, 200000ul * scale);
+    rc |= bench_v4(1000, 2000000ul * scale, 200000ul * scale);
     rc |= bench_v4(100000, 2000000ul * scale, 2000ul * scale);
     rc |= bench_v6(100000, 2000000ul * scale);
+    printf("\n%s", notes);
     return rc;
 }
